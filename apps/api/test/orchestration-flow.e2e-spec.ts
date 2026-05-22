@@ -1,6 +1,12 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Issuer, PaymentStatus } from '@prisma/client';
+import {
+  Issuer,
+  LedgerEntrySide,
+  LedgerTransactionStatus,
+  LedgerTransactionType,
+  PaymentStatus,
+} from '@prisma/client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/modules/persistence/prisma.service';
@@ -42,23 +48,12 @@ describe('Orchestration flow E2E', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-
-    await prisma.outboxMessage.deleteMany();
-    await prisma.replayNonce.deleteMany();
-    await prisma.idempotencyRecord.deleteMany();
-    await prisma.isoMessage.deleteMany();
-    await prisma.paymentEvent.deleteMany();
-    await prisma.payment.deleteMany();
+    await cleanDatabase();
   });
 
   afterAll(async () => {
     if (prisma) {
-      await prisma.outboxMessage.deleteMany();
-      await prisma.replayNonce.deleteMany();
-      await prisma.idempotencyRecord.deleteMany();
-      await prisma.isoMessage.deleteMany();
-      await prisma.paymentEvent.deleteMany();
-      await prisma.payment.deleteMany();
+      await cleanDatabase();
     }
 
     if (app) {
@@ -66,7 +61,7 @@ describe('Orchestration flow E2E', () => {
     }
   });
 
-  it('settles an ISO_ACK_ACCEPTED payment through the orchestration endpoint and persists the state timeline', async () => {
+  it('settles an ISO_ACK_ACCEPTED payment, posts the ledger and persists the state timeline', async () => {
     const payment = await createPayment({
       id: 'payment-orchestration-success',
       status: PaymentStatus.ISO_ACK_ACCEPTED,
@@ -98,6 +93,9 @@ describe('Orchestration flow E2E', () => {
         engineResult: 'tesSUCCESS',
         validated: true,
       },
+      ledger: {
+        status: LedgerTransactionStatus.POSTED,
+      },
     });
 
     expect(xrplSettlementService.settleCrossCurrencyPayment).toHaveBeenCalledTimes(
@@ -125,6 +123,9 @@ describe('Orchestration flow E2E', () => {
         paymentId: payment.id,
         type: 'PAYMENT_STATUS_CHANGED',
       },
+      orderBy: {
+        createdAt: 'asc',
+      },
     });
 
     expect(statusEvents).toHaveLength(3);
@@ -143,6 +144,68 @@ describe('Orchestration flow E2E', () => {
           from: PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
           to: PaymentStatus.SETTLED,
         }),
+      ]),
+    );
+
+    const ledgerTransaction =
+      await prisma.ledgerTransaction.findUniqueOrThrow({
+        where: {
+          paymentId_type: {
+            paymentId: payment.id,
+            type: LedgerTransactionType.XRPL_SETTLEMENT,
+          },
+        },
+        include: {
+          entries: true,
+        },
+      });
+
+    expect(ledgerTransaction.status).toBe(LedgerTransactionStatus.POSTED);
+    expect(ledgerTransaction.postedAt).not.toBeNull();
+    expect(ledgerTransaction.reversedAt).toBeNull();
+    expect(ledgerTransaction.entries).toHaveLength(2);
+
+    expect(
+      ledgerTransaction.entries.map((entry) => ({
+        side: entry.side,
+        amount: entry.amount.toString(),
+        currency: entry.currency,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          side: LedgerEntrySide.DEBIT,
+          amount: '125.5',
+          currency: 'USD_A',
+        },
+        {
+          side: LedgerEntrySide.CREDIT,
+          amount: '125.5',
+          currency: 'USD_A',
+        },
+      ]),
+    );
+
+    const ledgerEvents = await prisma.paymentEvent.findMany({
+      where: {
+        paymentId: payment.id,
+        type: {
+          in: [
+            'LEDGER_SETTLEMENT_PROVISIONAL_CREATED',
+            'LEDGER_SETTLEMENT_POSTED',
+          ],
+        },
+      },
+      orderBy: {
+        createdAt: 'asc',
+      },
+    });
+
+    expect(ledgerEvents).toHaveLength(2);
+    expect(ledgerEvents.map((event) => event.type)).toEqual(
+      expect.arrayContaining([
+        'LEDGER_SETTLEMENT_PROVISIONAL_CREATED',
+        'LEDGER_SETTLEMENT_POSTED',
       ]),
     );
 
@@ -172,9 +235,33 @@ describe('Orchestration flow E2E', () => {
     });
 
     expect(statusEventCountAfterSecondCall).toBe(3);
+
+    const ledgerTransactionCountAfterSecondCall =
+      await prisma.ledgerTransaction.count({
+        where: {
+          paymentId: payment.id,
+        },
+      });
+
+    expect(ledgerTransactionCountAfterSecondCall).toBe(1);
+
+    const ledgerEventCountAfterSecondCall = await prisma.paymentEvent.count({
+      where: {
+        paymentId: payment.id,
+        type: {
+          in: [
+            'LEDGER_SETTLEMENT_PROVISIONAL_CREATED',
+            'LEDGER_SETTLEMENT_POSTED',
+            'LEDGER_SETTLEMENT_REVERSED',
+          ],
+        },
+      },
+    });
+
+    expect(ledgerEventCountAfterSecondCall).toBe(2);
   });
 
-  it('marks the payment as FAILED when the mocked XRPL settlement fails', async () => {
+  it('marks the payment as FAILED and reverses the provisional ledger when mocked XRPL settlement fails', async () => {
     const payment = await createPayment({
       id: 'payment-orchestration-failure',
       status: PaymentStatus.ISO_ACK_ACCEPTED,
@@ -209,6 +296,9 @@ describe('Orchestration flow E2E', () => {
         paymentId: payment.id,
         type: 'PAYMENT_STATUS_CHANGED',
       },
+      orderBy: {
+        createdAt: 'asc',
+      },
     });
 
     expect(statusEvents).toHaveLength(3);
@@ -229,7 +319,85 @@ describe('Orchestration flow E2E', () => {
         }),
       ]),
     );
+
+    const ledgerTransaction =
+      await prisma.ledgerTransaction.findUniqueOrThrow({
+        where: {
+          paymentId_type: {
+            paymentId: payment.id,
+            type: LedgerTransactionType.XRPL_SETTLEMENT,
+          },
+        },
+        include: {
+          entries: true,
+        },
+      });
+
+    expect(ledgerTransaction.status).toBe(LedgerTransactionStatus.REVERSED);
+    expect(ledgerTransaction.postedAt).toBeNull();
+    expect(ledgerTransaction.reversedAt).not.toBeNull();
+    expect(ledgerTransaction.entries).toHaveLength(2);
+
+    expect(
+      ledgerTransaction.entries.map((entry) => ({
+        side: entry.side,
+        amount: entry.amount.toString(),
+        currency: entry.currency,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          side: LedgerEntrySide.DEBIT,
+          amount: '125.5',
+          currency: 'USD_A',
+        },
+        {
+          side: LedgerEntrySide.CREDIT,
+          amount: '125.5',
+          currency: 'USD_A',
+        },
+      ]),
+    );
+
+    const ledgerEvents = await prisma.paymentEvent.findMany({
+      where: {
+        paymentId: payment.id,
+        type: {
+          in: [
+            'LEDGER_SETTLEMENT_PROVISIONAL_CREATED',
+            'LEDGER_SETTLEMENT_POSTED',
+            'LEDGER_SETTLEMENT_REVERSED',
+          ],
+        },
+      },
+      orderBy: {
+        createdAt: 'asc',
+      },
+    });
+
+    expect(ledgerEvents).toHaveLength(2);
+    expect(ledgerEvents.map((event) => event.type)).toEqual(
+      expect.arrayContaining([
+        'LEDGER_SETTLEMENT_PROVISIONAL_CREATED',
+        'LEDGER_SETTLEMENT_REVERSED',
+      ]),
+    );
+
+    expect(ledgerEvents.map((event) => event.type)).not.toContain(
+      'LEDGER_SETTLEMENT_POSTED',
+    );
   });
+
+  async function cleanDatabase() {
+    await prisma.outboxMessage.deleteMany();
+    await prisma.replayNonce.deleteMany();
+    await prisma.idempotencyRecord.deleteMany();
+    await prisma.isoMessage.deleteMany();
+    await prisma.paymentEvent.deleteMany();
+    await prisma.ledgerEntry.deleteMany();
+    await prisma.ledgerTransaction.deleteMany();
+    await prisma.payment.deleteMany();
+  }
 
   async function createPayment(args: {
     id: string;

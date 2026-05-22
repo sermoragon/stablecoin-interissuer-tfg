@@ -3,7 +3,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import { PaymentStatus } from '@prisma/client';
+import { LedgerTransactionStatus, PaymentStatus } from '@prisma/client';
 import { PaymentOrchestratorService } from '../payment-orchestrator.service';
 import { PaymentStateMachineService } from '../payment-state-machine.service';
 
@@ -12,6 +12,7 @@ describe('PaymentOrchestratorService', () => {
 
   let prisma: any;
   let xrplSettlementService: any;
+  let ledgerService: any;
   let stateMachine: PaymentStateMachineService;
   let service: PaymentOrchestratorService;
 
@@ -31,16 +32,32 @@ describe('PaymentOrchestratorService', () => {
       settleCrossCurrencyPayment: jest.fn(),
     };
 
+    ledgerService = {
+      createSettlementProvisional: jest.fn().mockResolvedValue({
+        id: 'ledger-tx-1',
+        status: LedgerTransactionStatus.PROVISIONAL,
+      }),
+      postSettlement: jest.fn().mockResolvedValue({
+        id: 'ledger-tx-1',
+        status: LedgerTransactionStatus.POSTED,
+      }),
+      reverseSettlementProvisional: jest.fn().mockResolvedValue({
+        id: 'ledger-tx-1',
+        status: LedgerTransactionStatus.REVERSED,
+      }),
+    };
+
     stateMachine = new PaymentStateMachineService();
 
     service = new PaymentOrchestratorService(
       prisma,
       stateMachine,
       xrplSettlementService,
+      ledgerService,
     );
   });
 
-  it('orchestrates a successful XRPL settlement and marks the payment as SETTLED', async () => {
+  it('orchestrates a successful XRPL settlement, posts the ledger and marks the payment as SETTLED', async () => {
     prisma.payment.findUnique.mockResolvedValue({
       id: paymentId,
       status: PaymentStatus.ISO_ACK_ACCEPTED,
@@ -82,11 +99,22 @@ describe('PaymentOrchestratorService', () => {
         engineResult: 'tesSUCCESS',
         validated: true,
       },
+      ledger: {
+        transactionId: 'ledger-tx-1',
+        status: LedgerTransactionStatus.POSTED,
+      },
     });
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(prisma.payment.update).toHaveBeenCalledTimes(3);
     expect(prisma.paymentEvent.create).toHaveBeenCalledTimes(3);
+
+    expect(ledgerService.createSettlementProvisional).toHaveBeenCalledWith(
+      paymentId,
+    );
+
+    expect(ledgerService.postSettlement).toHaveBeenCalledWith(paymentId);
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
 
     expect(xrplSettlementService.settleCrossCurrencyPayment).toHaveBeenCalledWith(
       {
@@ -157,16 +185,22 @@ describe('PaymentOrchestratorService', () => {
     expect(result).toMatchObject({
       paymentId,
       status: PaymentStatus.SETTLED,
-      xrpl: {
-        txHash: 'ABC123',
-        engineResult: 'tesSUCCESS',
-        validated: true,
+      ledger: {
+        transactionId: 'ledger-tx-1',
+        status: LedgerTransactionStatus.POSTED,
       },
     });
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     expect(prisma.payment.update).toHaveBeenCalledTimes(2);
     expect(prisma.paymentEvent.create).toHaveBeenCalledTimes(2);
+
+    expect(ledgerService.createSettlementProvisional).toHaveBeenCalledWith(
+      paymentId,
+    );
+
+    expect(ledgerService.postSettlement).toHaveBeenCalledWith(paymentId);
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
 
     expect(prisma.payment.update).not.toHaveBeenCalledWith({
       where: {
@@ -194,17 +228,53 @@ describe('PaymentOrchestratorService', () => {
         status: PaymentStatus.SETTLED,
       },
     });
-
-    expect(xrplSettlementService.settleCrossCurrencyPayment).toHaveBeenCalledWith(
-      {
-        paymentId,
-        destinationAmount: '2',
-        sendMax: '2.2',
-      },
-    );
   });
 
-  it('marks the payment as FAILED when XRPL settlement fails', async () => {
+  it('resumes finalization when the payment is already XRPL_SETTLEMENT_CONFIRMED', async () => {
+    prisma.payment.findUnique.mockResolvedValue({
+      id: paymentId,
+      status: PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
+    });
+
+    prisma.payment.update.mockResolvedValueOnce({
+      id: paymentId,
+      status: PaymentStatus.SETTLED,
+    });
+
+    const result = await service.settlePaymentWithXrpl({
+      paymentId,
+      destinationAmount: '2',
+      sendMax: '2.2',
+    });
+
+    expect(result).toMatchObject({
+      paymentId,
+      status: PaymentStatus.SETTLED,
+      ledger: {
+        transactionId: 'ledger-tx-1',
+        status: LedgerTransactionStatus.POSTED,
+      },
+    });
+
+    expect(xrplSettlementService.settleCrossCurrencyPayment).not.toHaveBeenCalled();
+    expect(ledgerService.createSettlementProvisional).not.toHaveBeenCalled();
+    expect(ledgerService.postSettlement).toHaveBeenCalledWith(paymentId);
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.payment.update).toHaveBeenCalledTimes(1);
+
+    expect(prisma.payment.update).toHaveBeenCalledWith({
+      where: {
+        id: paymentId,
+      },
+      data: {
+        status: PaymentStatus.SETTLED,
+      },
+    });
+  });
+
+  it('marks the payment as FAILED and reverses the ledger when XRPL settlement fails', async () => {
     prisma.payment.findUnique.mockResolvedValue({
       id: paymentId,
       status: PaymentStatus.ISO_ACK_ACCEPTED,
@@ -239,6 +309,17 @@ describe('PaymentOrchestratorService', () => {
     expect(prisma.$transaction).toHaveBeenCalledTimes(3);
     expect(prisma.payment.update).toHaveBeenCalledTimes(3);
     expect(prisma.paymentEvent.create).toHaveBeenCalledTimes(3);
+
+    expect(ledgerService.createSettlementProvisional).toHaveBeenCalledWith(
+      paymentId,
+    );
+
+    expect(ledgerService.postSettlement).not.toHaveBeenCalled();
+
+    expect(ledgerService.reverseSettlementProvisional).toHaveBeenCalledWith(
+      paymentId,
+      'XRPL settlement failed',
+    );
 
     expect(prisma.payment.update).toHaveBeenNthCalledWith(2, {
       where: {
@@ -278,6 +359,9 @@ describe('PaymentOrchestratorService', () => {
     });
 
     expect(xrplSettlementService.settleCrossCurrencyPayment).not.toHaveBeenCalled();
+    expect(ledgerService.createSettlementProvisional).not.toHaveBeenCalled();
+    expect(ledgerService.postSettlement).not.toHaveBeenCalled();
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.payment.update).not.toHaveBeenCalled();
     expect(prisma.paymentEvent.create).not.toHaveBeenCalled();
@@ -295,6 +379,9 @@ describe('PaymentOrchestratorService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(xrplSettlementService.settleCrossCurrencyPayment).not.toHaveBeenCalled();
+    expect(ledgerService.createSettlementProvisional).not.toHaveBeenCalled();
+    expect(ledgerService.postSettlement).not.toHaveBeenCalled();
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -313,6 +400,9 @@ describe('PaymentOrchestratorService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(xrplSettlementService.settleCrossCurrencyPayment).not.toHaveBeenCalled();
+    expect(ledgerService.createSettlementProvisional).not.toHaveBeenCalled();
+    expect(ledgerService.postSettlement).not.toHaveBeenCalled();
+    expect(ledgerService.reverseSettlementProvisional).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(prisma.payment.update).not.toHaveBeenCalled();
     expect(prisma.paymentEvent.create).not.toHaveBeenCalled();

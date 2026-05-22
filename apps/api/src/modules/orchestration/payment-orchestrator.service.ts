@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PaymentStatus } from '@prisma/client';
+import { LedgerService } from '../ledger/ledger.service';
 import { PrismaService } from '../persistence/prisma.service';
 import { XrplSettlementService } from '../xrpl/xrpl-settlement.service';
 import { PaymentStateMachineService } from './payment-state-machine.service';
@@ -23,6 +24,7 @@ export class PaymentOrchestratorService {
     private readonly prisma: PrismaService,
     private readonly stateMachine: PaymentStateMachineService,
     private readonly xrplSettlementService: XrplSettlementService,
+    private readonly ledgerService: LedgerService,
   ) {}
 
   async settlePaymentWithXrpl(input: SettlePaymentWithXrplInput) {
@@ -51,60 +53,103 @@ export class PaymentOrchestratorService {
         PaymentStatus.XRPL_SETTLEMENT_REQUESTED,
         'XRPL settlement requested by orchestrator',
       );
-    } else if (payment.status !== PaymentStatus.XRPL_SETTLEMENT_REQUESTED) {
-      throw new BadRequestException(
-        `Payment must be ISO_ACK_ACCEPTED or XRPL_SETTLEMENT_REQUESTED before XRPL orchestration. Current status: ${payment.status}`,
-      );
+
+      await this.ledgerService.createSettlementProvisional(payment.id);
+
+      return this.executeRequestedXrplSettlement(input, payment.id);
     }
 
+    if (payment.status === PaymentStatus.XRPL_SETTLEMENT_REQUESTED) {
+      await this.ledgerService.createSettlementProvisional(payment.id);
+
+      return this.executeRequestedXrplSettlement(input, payment.id);
+    }
+
+    if (payment.status === PaymentStatus.XRPL_SETTLEMENT_CONFIRMED) {
+      return this.finalizeConfirmedSettlement(payment.id);
+    }
+
+    throw new BadRequestException(
+      `Payment must be ISO_ACK_ACCEPTED, XRPL_SETTLEMENT_REQUESTED or XRPL_SETTLEMENT_CONFIRMED before XRPL orchestration. Current status: ${payment.status}`,
+    );
+  }
+
+  private async executeRequestedXrplSettlement(
+    input: SettlePaymentWithXrplInput,
+    paymentId: string,
+  ) {
+    let xrplResult: unknown;
+
     try {
-      const xrplResult =
-        await this.xrplSettlementService.settleCrossCurrencyPayment({
-          paymentId: payment.id,
-          destinationAmount: input.destinationAmount,
-          sendMax: input.sendMax,
-        });
-
-      await this.transitionPayment(
-        payment.id,
-        PaymentStatus.XRPL_SETTLEMENT_REQUESTED,
-        PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
-        'XRPL settlement confirmed',
-      );
-
-      const settledPayment = await this.transitionPayment(
-        payment.id,
-        PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
-        PaymentStatus.SETTLED,
-        'Payment settled after XRPL confirmation',
-      );
-
-      return {
-        paymentId: payment.id,
-        status: settledPayment.status,
-        xrpl: xrplResult,
-      };
+      xrplResult = await this.xrplSettlementService.settleCrossCurrencyPayment({
+        paymentId,
+        destinationAmount: input.destinationAmount,
+        sendMax: input.sendMax,
+      });
     } catch (error) {
+      const failureReason =
+        error instanceof Error
+          ? error.message
+          : 'Payment orchestration failed during XRPL settlement';
+
       await this.transitionPayment(
-        payment.id,
+        paymentId,
         PaymentStatus.XRPL_SETTLEMENT_REQUESTED,
         PaymentStatus.XRPL_SETTLEMENT_FAILED,
         'XRPL settlement failed',
       );
 
+      await this.ledgerService.reverseSettlementProvisional(
+        paymentId,
+        failureReason,
+      );
+
       await this.transitionPayment(
-        payment.id,
+        paymentId,
         PaymentStatus.XRPL_SETTLEMENT_FAILED,
         PaymentStatus.FAILED,
         'Payment failed after XRPL settlement failure',
       );
 
-      throw new InternalServerErrorException(
-        error instanceof Error
-          ? error.message
-          : 'Payment orchestration failed during XRPL settlement',
-      );
+      throw new InternalServerErrorException(failureReason);
     }
+
+    await this.transitionPayment(
+      paymentId,
+      PaymentStatus.XRPL_SETTLEMENT_REQUESTED,
+      PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
+      'XRPL settlement confirmed',
+    );
+
+    return this.finalizeConfirmedSettlement(paymentId, xrplResult);
+  }
+
+  private async finalizeConfirmedSettlement(
+    paymentId: string,
+    xrplResult?: unknown,
+  ) {
+    const postedLedger = await this.ledgerService.postSettlement(paymentId);
+
+    const settledPayment = await this.transitionPayment(
+      paymentId,
+      PaymentStatus.XRPL_SETTLEMENT_CONFIRMED,
+      PaymentStatus.SETTLED,
+      'Payment settled after XRPL confirmation and ledger posting',
+    );
+
+    return {
+      paymentId,
+      status: settledPayment.status,
+      ...(xrplResult === undefined
+        ? {}
+        : {
+            xrpl: xrplResult,
+          }),
+      ledger: {
+        transactionId: postedLedger.id,
+        status: postedLedger.status,
+      },
+    };
   }
 
   private async transitionPayment(

@@ -44,6 +44,21 @@ enum OutboxStatus {
   FAILED
 }
 
+enum LedgerEntrySide {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerTransactionStatus {
+  PROVISIONAL
+  POSTED
+  REVERSED
+}
+
+enum LedgerTransactionType {
+  XRPL_SETTLEMENT
+}
+
 model Payment {
   id             String        @id @default(cuid())
   correlationId  String        @unique
@@ -64,9 +79,10 @@ model Payment {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  messages       IsoMessage[]
-  events         PaymentEvent[]
-  outboxMessages OutboxMessage[]
+  messages            IsoMessage[]
+  events              PaymentEvent[]
+  outboxMessages      OutboxMessage[]
+  ledgerTransactions  LedgerTransaction[]
 
   @@index([status, createdAt])
 }
@@ -167,4 +183,47 @@ model OutboxMessage {
 
   @@index([status, nextAttemptAt])
   @@index([paymentId, createdAt])
+}
+
+model LedgerTransaction {
+  id          String                  @id @default(cuid())
+  paymentId   String
+  payment     Payment                 @relation(fields: [paymentId], references: [id])
+
+  type        LedgerTransactionType
+  status      LedgerTransactionStatus @default(PROVISIONAL)
+
+  amount      Decimal                 @db.Decimal(18, 6)
+  currency    String
+  reference   String?
+  description String?
+
+  postedAt    DateTime?
+  reversedAt  DateTime?
+
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  entries     LedgerEntry[]
+
+  @@unique([paymentId, type])
+  @@index([paymentId, status])
+  @@index([status, createdAt])
+}
+
+model LedgerEntry {
+  id                  String             @id @default(cuid())
+  ledgerTransactionId String
+  transaction         LedgerTransaction  @relation(fields: [ledgerTransactionId], references: [id])
+
+  accountCode         String
+  accountName         String
+  side                LedgerEntrySide
+  amount              Decimal            @db.Decimal(18, 6)
+  currency            String
+
+  createdAt           DateTime           @default(now())
+
+  @@index([ledgerTransactionId])
+  @@index([accountCode, createdAt])
 }
