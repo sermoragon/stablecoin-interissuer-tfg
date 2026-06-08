@@ -1,6 +1,11 @@
 # Dependencies
 node_modules/
 apps/api/node_modules/
+.next/
+dist/
+coverage/
+.env
+.env.*
 
 # Build outputs
 dist/
