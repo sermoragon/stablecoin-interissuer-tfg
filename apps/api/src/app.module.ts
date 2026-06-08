@@ -5,6 +5,7 @@ import { IssuerBModule } from './modules/issuer-b/issuer-b.module';
 import { XrplModule } from './modules/xrpl/xrpl.module';
 import { OrchestrationModule } from './modules/orchestration/orchestration.module';
 import { LedgerModule } from './modules/ledger/ledger.module';
+import { OpsModule } from './modules/ops/ops.module';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { LedgerModule } from './modules/ledger/ledger.module';
     XrplModule,
     OrchestrationModule,
     LedgerModule,
+    OpsModule,
   ],
 })
 export class AppModule {}
