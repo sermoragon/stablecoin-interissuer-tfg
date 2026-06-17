@@ -6,6 +6,7 @@ import { XrplModule } from './modules/xrpl/xrpl.module';
 import { OrchestrationModule } from './modules/orchestration/orchestration.module';
 import { LedgerModule } from './modules/ledger/ledger.module';
 import { OpsModule } from './modules/ops/ops.module';
+import { ObservabilityModule } from './modules/observability/observability.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { OpsModule } from './modules/ops/ops.module';
     OrchestrationModule,
     LedgerModule,
     OpsModule,
+    ObservabilityModule,
   ],
 })
 export class AppModule {}
