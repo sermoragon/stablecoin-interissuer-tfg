@@ -63,6 +63,10 @@ export default async function HomePage() {
             Crear pago ISO
           </Link>
 
+          <Link className="button button-secondary" href="/metrics">
+            Ver métricas
+          </Link>
+
           <div className="api-badge">
             API backend:{' '}
             <span className="code">
@@ -108,8 +112,8 @@ export default async function HomePage() {
           <p>
             Datos obtenidos desde <span className="code">GET /ops/payments/recent</span>.
             Desde este panel se puede crear un pago ISO simulado, consultar su
-            detalle operativo, buscar por correlationId y lanzar la liquidación
-            XRPL.
+            detalle operativo, buscar por correlationId, lanzar la liquidación
+            XRPL y abrir métricas agregadas de observabilidad.
           </p>
         </div>
 
@@ -167,10 +171,9 @@ export default async function HomePage() {
       </section>
 
       <p className="next-steps">
-        Punto 7 cerrado: el panel permite crear pagos, buscarlos por
-        correlationId, abrir el detalle operativo, observar timeline, ISO, XRPL,
-        outbox y ledger, y lanzar la liquidación XRPL desde la UI. Siguiente
-        bloque: observabilidad y métricas de desempeño.
+        Punto 8 en curso: el backend ya calcula timings por pago y métricas
+        agregadas. La página de métricas permite observar latencia E2E, latencia
+        XRPL, posting contable, tasa de éxito/fallo y resiliencia outbox.
       </p>
     </main>
   );

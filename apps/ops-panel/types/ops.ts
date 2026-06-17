@@ -222,3 +222,59 @@ export interface PaymentDetailResponse {
     ledgerTransactions: number;
   };
 }
+
+export interface ObservabilityMetricsSummary {
+  generatedAt: string;
+
+  totalPayments: number;
+  settledPayments: number;
+  failedPayments: number;
+  completedPayments: number;
+  inProgressPayments: number;
+  successRate: number;
+  failureRate: number;
+  completedSuccessRate: number;
+  completedFailureRate: number;
+  paymentStatusCounts: Record<string, number>;
+
+  paymentToAckLatencySampleCount: number;
+  averagePaymentToAckLatencyMs: number | null;
+
+  isoAckLatencySampleCount: number;
+  averageIsoAckLatencyMs: number | null;
+
+  postAckToSettlementRequestLatencySampleCount: number;
+  averagePostAckToSettlementRequestLatencyMs: number | null;
+
+  xrplSettlementLatencySampleCount: number;
+  averageXrplSettlementLatencyMs: number | null;
+  minXrplSettlementLatencyMs: number | null;
+  maxXrplSettlementLatencyMs: number | null;
+
+  ledgerPostingLatencySampleCount: number;
+  averageLedgerPostingLatencyMs: number | null;
+
+  ledgerReversalLatencySampleCount: number;
+  averageLedgerReversalLatencyMs: number | null;
+
+  settlementCompletionLatencySampleCount: number;
+  averageSettlementCompletionLatencyMs: number | null;
+
+  completedPaymentsMeasured: number;
+  averageEndToEndLatencyMs: number | null;
+  minEndToEndLatencyMs: number | null;
+  maxEndToEndLatencyMs: number | null;
+
+  totalOutboxMessages: number;
+  outboxDeliveredCount: number;
+  outboxFailedCount: number;
+  outboxPendingCount: number;
+  outboxProcessingCount: number;
+  totalOutboxAttempts: number;
+  averageOutboxAttempts: number | null;
+
+  totalLedgerTransactions: number;
+  ledgerProvisionalCount: number;
+  ledgerPostedCount: number;
+  ledgerReversedCount: number;
+}

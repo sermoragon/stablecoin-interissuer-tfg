@@ -1,5 +1,6 @@
 import type {
   CreateSimulatedPaymentRequest,
+  ObservabilityMetricsSummary,
   PaymentDetailResponse,
   RecentPaymentsResponse,
   SettlePaymentRequest,
@@ -124,6 +125,12 @@ export async function getPaymentDetailByCorrelationId(correlationId: string) {
   );
 }
 
+export async function getObservabilityMetricsSummary() {
+  return apiGet<ObservabilityMetricsSummary>(
+    '/observability/metrics/summary'
+  );
+}
+
 export async function simulatePayment(
   input: CreateSimulatedPaymentRequest,
   idempotencyKey: string
@@ -152,6 +159,10 @@ export function getPaymentDetailApiUrl(paymentId: string) {
   return buildApiUrl(`/ops/payments/${encodeURIComponent(paymentId)}`);
 }
 
+export function getObservabilityMetricsSummaryApiUrl() {
+  return buildApiUrl('/observability/metrics/summary');
+}
+
 export function getPaymentDetailPanelPath(paymentId: string) {
   return `/payments/${encodeURIComponent(paymentId)}`;
 }
@@ -161,4 +172,35 @@ export function formatDateTime(value: string) {
     dateStyle: 'short',
     timeStyle: 'medium'
   }).format(new Date(value));
+}
+
+export function formatDurationMs(value: number | null | undefined) {
+  if (value === null || typeof value === 'undefined') {
+    return '—';
+  }
+
+  if (!Number.isFinite(value)) {
+    return '—';
+  }
+
+  if (value < 1000) {
+    return `${Math.round(value)} ms`;
+  }
+
+  const seconds = value / 1000;
+
+  if (seconds < 60) {
+    return `${formatDecimal(seconds)} s`;
+  }
+
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = Math.round(seconds % 60);
+
+  return `${minutes} min ${remainingSeconds} s`;
+}
+
+function formatDecimal(value: number) {
+  return new Intl.NumberFormat('es-ES', {
+    maximumFractionDigits: 2
+  }).format(value);
 }

@@ -3,9 +3,14 @@ import type { ReactNode } from 'react';
 import { SettlementActionPanel } from '../../../components/settlement-action-panel';
 import {
   formatDateTime,
+  formatDurationMs,
   getPaymentDetail,
   getPaymentDetailApiUrl
 } from '../../../lib/api';
+import {
+  getPaymentTimings,
+  getPaymentTimingsApiUrl
+} from '../../../lib/observability-api';
 import type {
   IsoMessage,
   LedgerBalance,
@@ -14,6 +19,7 @@ import type {
   PaymentDetailResponse,
   TimelineEvent
 } from '../../../types/ops';
+import type { PaymentTimings } from '../../../types/observability';
 
 export const dynamic = 'force-dynamic';
 
@@ -127,6 +133,172 @@ function XmlBlock({ value }: { value: string }) {
   return <pre className="data-block xml-block">{value}</pre>;
 }
 
+function LatencyTable({ timings }: { timings: PaymentTimings }) {
+  const rows = [
+    {
+      name: 'Pago → ACK',
+      value: timings.paymentToAckLatencyMs,
+      description:
+        'Desde creación del pago hasta recepción del ACK técnico.'
+    },
+    {
+      name: 'ISO ACK',
+      value: timings.isoAckLatencyMs,
+      description:
+        'Desde construcción del pacs.009 hasta recepción del ACK técnico.'
+    },
+    {
+      name: 'Espera ACK → XRPL',
+      value: timings.postAckToSettlementRequestLatencyMs,
+      description:
+        'Tiempo operativo entre ACK aceptado y solicitud de settlement XRPL.'
+    },
+    {
+      name: 'Settlement XRPL',
+      value: timings.xrplSettlementLatencyMs,
+      description:
+        'Desde solicitud XRPL hasta confirmación o fallo de la transacción.'
+    },
+    {
+      name: 'Posting ledger',
+      value: timings.ledgerPostingLatencyMs,
+      description:
+        'Desde asiento provisional hasta asiento contable definitivo.'
+    },
+    {
+      name: 'Reversal ledger',
+      value: timings.ledgerReversalLatencyMs,
+      description:
+        'Desde asiento provisional hasta reverso contable en flujo fallido.'
+    },
+    {
+      name: 'Cierre settlement',
+      value: timings.settlementCompletionLatencyMs,
+      description:
+        'Desde solicitud XRPL hasta estado final SETTLED o FAILED.'
+    },
+    {
+      name: 'E2E total',
+      value: timings.endToEndLatencyMs,
+      description:
+        'Desde creación del pago hasta estado final. Incluye espera manual.'
+    }
+  ];
+
+  return (
+    <div className="table-wrapper compact-table">
+      <table>
+        <thead>
+          <tr>
+            <th>Métrica</th>
+            <th>Valor</th>
+            <th>Interpretación</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.name}>
+              <td>{row.name}</td>
+              <td>{formatDurationMs(row.value)}</td>
+              <td>{row.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TimingsSection({
+  timings,
+  error
+}: {
+  timings: PaymentTimings | null;
+  error: string | null;
+}) {
+  return (
+    <Section
+      title="Timings y observabilidad del pago"
+      description="Latencias calculadas desde eventos persistidos del pago."
+    >
+      {error || !timings ? (
+        <div className="warning-box">
+          No se pudieron cargar los timings de observabilidad:{' '}
+          <strong>{error ?? 'respuesta vacía del backend'}</strong>
+        </div>
+      ) : (
+        <div className="stack">
+          <div className="warning-box compact">
+            La latencia E2E total incluye la espera operativa manual entre el ACK
+            ISO y la solicitud de liquidación XRPL. Para analizar el tramo
+            técnico de settlement, usa principalmente “Settlement XRPL” y
+            “Cierre settlement”.
+          </div>
+
+          <InfoGrid>
+            <InfoItem
+              label="Payment ID"
+              value={timings.paymentId}
+              code
+            />
+            <InfoItem
+              label="Correlation ID"
+              value={timings.correlationId}
+              code
+            />
+            <InfoItem
+              label="Estado"
+              value={<StatusBadge status={timings.status} />}
+            />
+            <InfoItem
+              label="Eventos medidos"
+              value={timings.eventCount}
+            />
+            <InfoItem
+              label="Creado"
+              value={formatOptionalDateTime(timings.paymentCreatedAt)}
+            />
+            <InfoItem
+              label="ACK recibido"
+              value={formatOptionalDateTime(timings.ackReceivedAt)}
+            />
+            <InfoItem
+              label="XRPL solicitado"
+              value={formatOptionalDateTime(timings.xrplRequestedAt)}
+            />
+            <InfoItem
+              label="XRPL confirmado"
+              value={formatOptionalDateTime(timings.xrplConfirmedAt)}
+            />
+            <InfoItem
+              label="XRPL fallido"
+              value={formatOptionalDateTime(timings.xrplFailedAt)}
+            />
+            <InfoItem
+              label="Ledger provisional"
+              value={formatOptionalDateTime(timings.ledgerProvisionalAt)}
+            />
+            <InfoItem
+              label="Ledger posted"
+              value={formatOptionalDateTime(timings.ledgerPostedAt)}
+            />
+            <InfoItem
+              label="Ledger reversed"
+              value={formatOptionalDateTime(timings.ledgerReversedAt)}
+            />
+            <InfoItem
+              label="Estado final"
+              value={formatOptionalDateTime(timings.finalStateAt)}
+            />
+          </InfoGrid>
+
+          <LatencyTable timings={timings} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function TimelineSection({ events }: { events: TimelineEvent[] }) {
   return (
     <Section
@@ -178,7 +350,9 @@ function IsoMessagesSection({ messages }: { messages: IsoMessage[] }) {
                   </h3>
                   <p className="code">{message.messageId}</p>
                 </div>
-                <span className="status status-default">{message.sender} → {message.receiver}</span>
+                <span className="status status-default">
+                  {message.sender} → {message.receiver}
+                </span>
               </div>
 
               <InfoGrid>
@@ -468,7 +642,14 @@ export default async function PaymentDetailPage({
   params
 }: PaymentDetailPageProps) {
   const { paymentId } = await params;
-  const { data, error } = await getPaymentDetail(paymentId);
+
+  const [detailResult, timingsResult] = await Promise.all([
+    getPaymentDetail(paymentId),
+    getPaymentTimings(paymentId)
+  ]);
+
+  const { data, error } = detailResult;
+  const { data: timings, error: timingsError } = timingsResult;
 
   if (error || !data) {
     return (
@@ -517,6 +698,15 @@ export default async function PaymentDetailPage({
           >
             Ver JSON API
           </a>
+
+          <a
+            className="button button-secondary"
+            href={getPaymentTimingsApiUrl(data.payment.id)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Ver timings JSON
+          </a>
         </div>
       </header>
 
@@ -540,6 +730,20 @@ export default async function PaymentDetailPage({
           <p className="card-title">Ledger TX</p>
           <p className="card-value">{data.counts.ledgerTransactions}</p>
         </article>
+
+        <article className="card">
+          <p className="card-title">Latencia XRPL</p>
+          <p className="card-value small-card-value">
+            {formatDurationMs(timings?.xrplSettlementLatencyMs)}
+          </p>
+        </article>
+
+        <article className="card">
+          <p className="card-title">E2E total</p>
+          <p className="card-value small-card-value">
+            {formatDurationMs(timings?.endToEndLatencyMs)}
+          </p>
+        </article>
       </section>
 
       <div className="detail-stack">
@@ -551,6 +755,7 @@ export default async function PaymentDetailPage({
           defaultDestinationAmount={data.payment.amount}
         />
 
+        <TimingsSection timings={timings} error={timingsError} />
         <TimelineSection events={data.timeline} />
         <IsoMessagesSection messages={data.isoMessages} />
         <XrplSection data={data} />
