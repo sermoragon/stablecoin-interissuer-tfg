@@ -29,6 +29,7 @@
 
 .button-primary {
   background: var(--primary);
+  background: #06080e;
   color: white;
 }
 
